@@ -24,8 +24,6 @@
   // Deterministic synthetic timestamps (Gemini gives us none). A fixed epoch +
   // turn offset preserves order without ever depending on the wall clock.
   const BASE_TIME = Date.parse('2020-01-01T00:00:00Z')
-  const CACHE_PREFIX = 'nx-gemini-tree:'
-  const DIAGNOSTICS_KEY = 'nx-gemini-diagnostics'
 
   // Conversation id from gemini.google.com[/u/N]/app/<id>. A brand-new chat has
   // no id until the first exchange; fall back to a sentinel so a visible thread
@@ -147,84 +145,29 @@
     return { id, name, nodes, currentLeaf: prevAssistantId }
   }
 
-  // Gemini only renders the currently selected path. Keep a local union of the
-  // paths the user has actually viewed so branches do not vanish on reload or
-  // when Gemini switches which draft/path is present in the DOM.
-  function mergeTrees(cached, live) {
-    if (!cached || cached.id !== live.id) return live
-    const byId = new Map()
-    ;(cached.nodes || []).forEach((n) => byId.set(n.id, n))
-    ;(live.nodes || []).forEach((n) => byId.set(n.id, n))
-    return {
-      id: live.id,
-      name: live.name || cached.name,
-      nodes: Array.from(byId.values()),
-      currentLeaf: live.currentLeaf || cached.currentLeaf || null,
-    }
-  }
-
-  async function loadCachedTree(convId) {
-    try {
-      if (!chrome || !chrome.storage || !chrome.storage.local) return null
-      const key = CACHE_PREFIX + convId
-      const result = await chrome.storage.local.get(key)
-      return result && result[key] ? result[key] : null
-    } catch (_) { return null }
-  }
-
-  async function saveCachedTree(tree) {
-    try {
-      if (!tree || !tree.id || !tree.nodes.length || !chrome || !chrome.storage || !chrome.storage.local) return
-      const item = {}
-      item[CACHE_PREFIX + tree.id] = tree
-      await chrome.storage.local.set(item)
-    } catch (_) {}
-  }
-
-  // Keep only structural health signals. Never store message text, URLs, or
-  // account identifiers in diagnostics.
-  async function recordDiagnostics(patch) {
-    try {
-      if (!chrome || !chrome.storage || !chrome.storage.local) return
-      const result = await chrome.storage.local.get(DIAGNOSTICS_KEY)
-      const previous = (result && result[DIAGNOSTICS_KEY]) || {}
-      const item = {}
-      item[DIAGNOSTICS_KEY] = Object.assign({}, previous, patch)
-      await chrome.storage.local.set(item)
-    } catch (_) {}
-  }
-
   async function clearCachedTree(convId) {
+    if (!convId) return false
     try {
-      if (!convId || !chrome || !chrome.storage || !chrome.storage.local) return false
-      await chrome.storage.local.remove(CACHE_PREFIX + convId)
-      await recordDiagnostics({ lastCacheClearAt: new Date().toISOString() })
-      return true
+      const response = await chrome.runtime.sendMessage({ type: 'NX_GEMINI_CLEAR', id: convId })
+      return response?.ok === true
     } catch (_) { return false }
   }
 
   async function persistentTree(convId) {
+    const live = parse(document, convId)
+    // Treat a loading, signed-out, or inaccessible page as empty. Only restore
+    // previously viewed paths after Gemini has rendered the current chat.
+    if (!live.nodes.length) return live
+    const streaming = !!document.querySelector(
+      'button[data-test-id="stop-button"], button[aria-label^="Stop response" i], button[aria-label="Stop generating" i], model-response[aria-busy="true"]'
+    )
+    let response
     try {
-      const live = parse(document, convId)
-      const cached = await loadCachedTree(convId)
-      const merged = mergeTrees(cached, live)
-      if (live.nodes.length) await saveCachedTree(merged)
-      await recordDiagnostics({
-        lastSuccessAt: new Date().toISOString(),
-        lastResult: live.nodes.length ? 'ok' : 'empty_dom',
-        liveNodeCount: live.nodes.length,
-        cachedNodeCount: cached && cached.nodes ? cached.nodes.length : 0,
-        mergedNodeCount: merged.nodes.length,
+      response = await chrome.runtime.sendMessage({
+        type: 'NX_GEMINI_MERGE', id: convId, tree: live, remember: !streaming,
       })
-      return merged
-    } catch (error) {
-      await recordDiagnostics({
-        lastFailureAt: new Date().toISOString(),
-        lastResult: 'adapter_failure',
-        errorKind: error && error.name ? String(error.name).slice(0, 80) : 'Error',
-      })
-      throw error
-    }
+    } catch (_) {}
+    return response?.ok ? response.tree : live
   }
 
   // Best-effort "jump to this node": find the rendered turn by role + text and
@@ -249,34 +192,14 @@
     return false
   }
 
-  // Gemini pins its whole app shell to the full viewport width — <html>, <body>,
-  // <chat-app-orchestrator>, <chat-app> and <main.chat-app> are all 100vw — and
-  // clips horizontal overflow on <html>. The panel's default push (a right
-  // margin on <body>) therefore shifts nothing: body's box moves but its width
-  // stays 100vw, so the chat keeps its full width and slides UNDER the dock.
-  // Fix: shrink the shell by narrowing <html> itself. Everything inside is
-  // width:100%, so it reflows in one step. Empty at width 0 (panel hidden) so
-  // Gemini reclaims the full viewport. Verified live on gemini.google.com
-  // 2026-07-22: main's right edge tracks 100vw − width exactly.
-  function pushContentCSS(width) {
-    const w = Math.max(0, width | 0)
-    if (!w) return ''
-    return (
-      'html{width:calc(100vw - ' + w + 'px)!important;min-width:0!important;overflow-x:hidden!important}' +
-      'body{width:100%!important;min-width:0!important;margin-right:0!important;transform:translateX(0)!important}'
-    )
-  }
-
   NX.adapter = {
     host: 'gemini',
-    source: 'gemini', // tags the "Open in Nodea" payload (see AI_SOURCES)
+    source: 'gemini',
     displayName: 'Gemini',
     conversationIdFromUrl,
     revealNode,
-    pushContentCSS,
     clearCachedTree,
     _parse: parse, // test seam
-    _mergeTrees: mergeTrees,
 
     async fetchTree() {
       // The live DOM supplies the current path; local storage preserves other

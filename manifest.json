@@ -1,17 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Nodea Tree — Branch Maps for Claude, ChatGPT & Gemini",
-  "version": "0.3.4",
-  "description": "Visual maps for Claude and ChatGPT branch trees, plus your current Gemini conversation path. Open supported chats in Nodea.",
+  "version": "0.3.9",
+  "description": "Visual maps for Claude and ChatGPT branch trees, plus your current Gemini conversation path.",
   "permissions": ["storage"],
   "host_permissions": [
     "https://claude.ai/*",
     "https://chatgpt.com/*",
     "https://chat.openai.com/*",
-    "https://gemini.google.com/*",
-    "https://nodea.ai/*",
-    "https://www.nodea.ai/*",
-    "https://kzqhpygdhphjaiymqcmq.supabase.co/*"
+    "https://gemini.google.com/*"
   ],
   "icons": {
     "16": "icons/icon16.png",
@@ -45,7 +42,6 @@
       "matches": ["https://claude.ai/*"],
       "js": [
         "src/util.js",
-        "src/auth.js",
         "src/adapters/claude.js",
         "src/adapters/claude-write.js",
         "src/tree.js",
@@ -62,7 +58,6 @@
       ],
       "js": [
         "src/util.js",
-        "src/auth.js",
         "src/adapters/chatgpt.js",
         "src/adapters/chatgpt-write.js",
         "src/tree.js",
@@ -76,21 +71,12 @@
       "matches": ["https://gemini.google.com/*"],
       "js": [
         "src/util.js",
-        "src/auth.js",
         "src/adapters/gemini.js",
         "src/tree.js",
         "src/panel.js",
         "src/content.js"
       ],
       "css": ["src/theme.css"],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://nodea.ai/*",
-        "https://www.nodea.ai/*"
-      ],
-      "js": ["src/bridge.js"],
       "run_at": "document_idle"
     }
   ]

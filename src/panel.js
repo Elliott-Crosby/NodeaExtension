@@ -1,34 +1,59 @@
-// Nodea Tree for Claude — panel shell.
-// The right-side dock that mirrors Nodea's Conversation Tree panel: header with
-// collapse + view-mode dropdown + node count, the canvas (TreeView) or outline, a
-// color menu, and the "Open in Nodea" handoff footer.
+// Nodea Tree panel — header, conversation views, and color controls.
 (function () {
   'use strict'
   const NX = (window.NX = window.NX || {})
   const { el } = NX
 
-  // Host-aware labels — the active adapter (claude/chatgpt/gemini) decides the
-  // brand name shown in the UI and the `source` tag stamped on imports. Falls
-  // back to Claude so an adapter that predates these fields still works.
+  // Use the active chat provider in branch prompts.
   function hostLabel() {
     return (NX.adapter && NX.adapter.displayName) || 'Claude'
   }
-  function hostSource() {
-    return (NX.adapter && NX.adapter.source) || 'claude'
-  }
   // Branch-writing (jump-to-node, fork-from-node) needs a host write driver.
-  // Only Claude ships one today; without it the panel runs visualize-only.
+  // Without a driver the panel runs in visualization mode.
   function canWrite() {
     return !!NX.write
   }
 
-  const DEFAULT_WIDTH = 340
-  const MIN_WIDTH = 240
+  const DEFAULT_WIDTH = 272
+  const MIN_WIDTH = 216
   const MAX_WIDTH = 720
+  const COMPACT_WIDTH = 720
+  const LAUNCHER_SIZE = 30
+  const LAUNCHER_INSET = 12
+  const LAUNCHER_HIDDEN_KEY = 'nx-launcher-hidden'
+  const NATIVE_DIALOGS = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]'
+  const NAMED_PANELS = '[data-testid*="file-preview" i], [data-testid*="attachment-preview" i], [data-testid*="document-viewer" i], [data-testid*="canvas" i], [data-testid*="side-panel" i], [aria-label*="file preview" i], [aria-label*="canvas" i]'
+  const RIGHT_PANELS = 'aside, [role="complementary"], ' + NAMED_PANELS
+  const CHAT_SURFACE = 'main, [role="main"]'
 
-  // Where "Open in Nodea" sends the tree. For local Nodea dev, change this to
-  // 'http://localhost:3000/app' (the bridge content script already matches it).
-  const NODEA_APP_URL = 'https://nodea.ai/app'
+  function viewport() {
+    const view = window.visualViewport
+    return view
+      ? { x: view.offsetLeft, y: view.offsetTop, width: view.width, height: view.height }
+      : { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }
+  }
+
+  function clamp(value, low, high) {
+    return Math.max(low, Math.min(high, value))
+  }
+
+  function launcherBounds() {
+    const view = viewport()
+    return {
+      left: view.x + LAUNCHER_INSET,
+      top: view.y + LAUNCHER_INSET,
+      width: Math.max(0, view.width - LAUNCHER_SIZE - 2 * LAUNCHER_INSET),
+      height: Math.max(0, view.height - LAUNCHER_SIZE - 2 * LAUNCHER_INSET),
+    }
+  }
+
+  function loadPreference(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(key)) ?? fallback } catch (_) { return fallback }
+  }
+
+  function savePreference(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)) } catch (_) {}
+  }
 
   // chrome.runtime.getURL throws "Extension context invalidated" when this
   // content script is the stale copy of a since-reloaded extension. The guard
@@ -49,7 +74,6 @@
   }
   const ICONS = {
     collapse: icon('<path d="M9 2l5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 2l5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>'),
-    expand: icon('<path d="M9 2L4 7l5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 2L0 7l5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.4"/>'),
     tree: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="4" y="0.5" width="4" height="3" rx="0.8" stroke="currentColor" stroke-width="1.1"/><rect x="0.5" y="8.5" width="3.5" height="3" rx="0.8" stroke="currentColor" stroke-width="1.1"/><rect x="8" y="8.5" width="3.5" height="3" rx="0.8" stroke="currentColor" stroke-width="1.1"/><line x1="6" y1="3.5" x2="6" y2="6.5" stroke="currentColor" stroke-width="1.1"/><line x1="6" y1="6.5" x2="2.25" y2="8.5" stroke="currentColor" stroke-width="1.1"/><line x1="6" y1="6.5" x2="9.75" y2="8.5" stroke="currentColor" stroke-width="1.1"/></svg>',
     outline: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><line x1="1" y1="3" x2="11" y2="3" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/><line x1="3" y1="6.5" x2="11" y2="6.5" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/><line x1="5" y1="10" x2="11" y2="10" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>',
     full: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="4" y="0.5" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.1"/><line x1="4.8" y1="2" x2="7.2" y2="2" stroke="currentColor" stroke-width="0.7" opacity="0.7"/><line x1="4.8" y1="3.2" x2="6.5" y2="3.2" stroke="currentColor" stroke-width="0.7" opacity="0.7"/><rect x="0.5" y="7.5" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.1"/><line x1="1.3" y1="9" x2="3.7" y2="9" stroke="currentColor" stroke-width="0.7" opacity="0.7"/><line x1="1.3" y1="10.2" x2="3" y2="10.2" stroke="currentColor" stroke-width="0.7" opacity="0.7"/><rect x="7.5" y="7.5" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.1"/><line x1="8.3" y1="9" x2="10.7" y2="9" stroke="currentColor" stroke-width="0.7" opacity="0.7"/><line x1="8.3" y1="10.2" x2="10" y2="10.2" stroke="currentColor" stroke-width="0.7" opacity="0.7"/><line x1="6" y1="4.5" x2="6" y2="6" stroke="currentColor" stroke-width="1.1"/><line x1="6" y1="6" x2="2.5" y2="7.5" stroke="currentColor" stroke-width="1.1"/><line x1="6" y1="6" x2="9.5" y2="7.5" stroke="currentColor" stroke-width="1.1"/></svg>',
@@ -70,19 +94,11 @@
     return DEFAULT_WIDTH
   }
 
-  // Initials for the account avatar — up to two letters from the email's local
-  // part ("ada.lovelace@x.com" → "AL", "ada@x.com" → "AD").
-  function initialsForEmail(email) {
-    const local = String(email || '').split('@')[0]
-    const parts = local.split(/[.\-_+]+/).filter(Boolean)
-    let s = parts.length >= 2 ? parts[0].charAt(0) + parts[1].charAt(0) : local.slice(0, 2)
-    return (s || '?').toUpperCase()
-  }
-
   function Panel() {
     const self = this
     this.state = {
       nodes: [],
+      pairs: [],
       selectedNodeId: null,
       viewMode: 'tree',
       colors: {},
@@ -90,16 +106,23 @@
       convName: 'Conversation',
       currentLeaf: null,
     }
-    this.collapsed = false
+    this.collapsePreference = loadPreference('nx-panel-collapsed', null)
+    this.collapsed = this.collapsePreference ?? (viewport().width < COMPACT_WIDTH)
+    this.launcherHidden = loadPreference(LAUNCHER_HIDDEN_KEY, false) === true
+    const position = loadPreference('nx-launcher-position', {})
+    this.launcherPosition = {
+      x: Number.isFinite(position.x) ? clamp(position.x, 0, 1) : 1,
+      y: Number.isFinite(position.y) ? clamp(position.y, 0, 1) : 1,
+    }
     this.width = _loadPanelWidth()
 
     // Root (own CSS-var scope so we never touch Claude's styles)
     this.root = el('div', {}, { id: 'nodea-ext-root' })
     this.root.className = 'nx-root'
-    this._applyTheme()
 
     this.dock = el('div', { width: this.width + 'px' }, { class: 'nx-dock' })
     this.root.appendChild(this.dock)
+    this._buildLauncher()
 
     this._buildResizeHandle()
     this._buildHeader()
@@ -109,28 +132,22 @@
     this.dock.appendChild(this.body)
 
     this._buildArmBanner()
-    this._buildFooter()
+    this._buildGeminiFooter()
     this._buildColorMenu()
     this._installSendInterceptor()
 
-    this.tree = new NX.TreeView(this.body, this.state, {
-      onSelect: function (id, pair) { self._onNodeSelect(id, pair) },
-      onColorMenu: function (pairId, x, y) { self._openColorMenu(pairId, x, y) },
-    })
-
-    // React to OS / Claude theme flips
+    // Match the host's theme, including colors applied directly to the chat.
     this._themeMql = window.matchMedia('(prefers-color-scheme: dark)')
     this._themeMql.addEventListener('change', function () { self._applyTheme() })
-    this._themeObserver = new MutationObserver(function () { self._applyTheme() })
-    this._themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] })
 
-    // Mount on <html>, NOT <body>: _pushContent turns body into the containing
+    // Mount on <html>: the dock layout can turn body into the containing
     // block for fixed-position descendants (see there); the dock must stay
     // viewport-anchored, so it can't live inside that subtree.
     document.documentElement.appendChild(this.root)
     this._visible = true
-    this._pushContent(this.width)
-    this._initAuth()
+    this._watchHostLayout()
+    this._refreshHostLayout()
+    this._renderBody()
   }
 
   // Hide the panel (and give the reclaimed space back) on pages that aren't a
@@ -140,25 +157,28 @@
     visible = !!visible
     if (this._visible === visible) return
     this._visible = visible
-    if (!visible) {
-      this._disarmBranch()
-      this.root.style.display = 'none'
-      this._pushContent(0)
-    } else {
-      this.root.style.display = ''
-      this._pushContent(this.collapsed ? 48 : this.width)
-      this.tree && this.tree.render()
-    }
+    this._refreshHostLayout()
   }
 
   Panel.prototype._applyTheme = function () {
     const de = document.documentElement
-    const cls = (de.className || '') + ' ' + (de.getAttribute('data-theme') || '')
-    let dark
-    if (/dark/i.test(cls)) dark = true
-    else if (/light/i.test(cls)) dark = false
-    else dark = window.matchMedia('(prefers-color-scheme: dark)').matches
+    const theme = de.className + ' ' + (de.getAttribute('data-theme') || '')
+    const dark = /\bdark\b/i.test(theme) || (!/\blight\b/i.test(theme) && this._themeMql.matches)
+    const chat = document.querySelector(CHAT_SURFACE) || document.body
+    const text = getComputedStyle(chat).color
+    let background = ''
+    for (let surface = chat; surface; surface = surface.parentElement) {
+      const color = getComputedStyle(surface).backgroundColor
+      if (color === 'transparent' || color === 'rgba(0, 0, 0, 0)' || color.endsWith('/ 0)')) continue
+      background = color
+      break
+    }
+    const signature = [dark, background, text].join('|')
+    if (this._themeSignature === signature) return
+    this._themeSignature = signature
     this.root.setAttribute('data-nx-theme', dark ? 'dark' : 'light')
+    this.root.style.setProperty('--nx-host-bg', background)
+    this.root.style.setProperty('--nx-host-text', text)
   }
 
   Panel.prototype._buildResizeHandle = function () {
@@ -170,34 +190,28 @@
     // Thin indicator line, centered on the seam; lit via CSS :hover / .nx-dragging.
     h.appendChild(el('div', {}, { class: 'nx-resize-bar' }))
 
-    h.addEventListener('mousedown', function (e) {
-      e.preventDefault()
+    let drag = null
+    h.addEventListener('pointerdown', function (event) {
+      if (!event.isPrimary || event.button !== 0) return
+      event.preventDefault()
+      drag = { id: event.pointerId, x: event.clientX, width: self.dock.getBoundingClientRect().width }
+      h.setPointerCapture(event.pointerId)
       h.classList.add('nx-dragging')
-      // Lock selection + cursor for the whole document while dragging so a fast
-      // drag that outruns the grab zone doesn't drop the grab or select text.
-      const prevUserSelect = document.body.style.userSelect
-      const prevCursor = document.body.style.cursor
-      document.body.style.userSelect = 'none'
-      document.body.style.cursor = 'col-resize'
-      const ox = e.clientX, ow = self.width
-      function move(ev) {
-        const delta = ox - ev.clientX
-        self.width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, ow + delta))
-        self.dock.style.width = self.width + 'px'
-        self._pushContent(self.width)
-      }
-      function up() {
-        window.removeEventListener('mousemove', move)
-        window.removeEventListener('mouseup', up)
-        h.classList.remove('nx-dragging')
-        document.body.style.userSelect = prevUserSelect
-        document.body.style.cursor = prevCursor
-        try { localStorage.setItem('nx-panel-width', String(self.width)) } catch (_) {}
-        self.tree && self.tree.render()
-      }
-      window.addEventListener('mousemove', move)
-      window.addEventListener('mouseup', up)
     })
+    h.addEventListener('pointermove', function (event) {
+      if (!drag || drag.id !== event.pointerId) return
+      self.width = clamp(drag.width + drag.x - event.clientX, MIN_WIDTH, MAX_WIDTH)
+      self._refreshHostLayout()
+    })
+    function endResize(event) {
+      if (!drag || drag.id !== event.pointerId) return
+      drag = null
+      h.classList.remove('nx-dragging')
+      savePreference('nx-panel-width', self.width)
+    }
+    h.addEventListener('pointerup', endResize)
+    h.addEventListener('pointercancel', endResize)
+    h.addEventListener('lostpointercapture', endResize)
     this.dock.appendChild(h)
   }
 
@@ -212,8 +226,15 @@
     // ── Left pill: collapse + brand lockup ──────────────────────────────────
     const leftPill = el('div', {}, { class: 'nx-pill nx-pill-left' })
 
-    const collapseBtn = el('button', {}, { class: 'nx-icon-btn', title: 'Collapse tree', html: ICONS.collapse })
-    collapseBtn.addEventListener('click', function () { self.setCollapsed(true) })
+    const collapseBtn = el('button', {}, { class: 'nx-icon-btn', title: 'Collapse tree', type: 'button', 'aria-label': 'Collapse Nodea Tree', html: ICONS.collapse })
+    collapseBtn.addEventListener('click', function () {
+      self.setCollapsed(true)
+      self.launcher.focus({ preventScroll: true })
+    })
+    this.collapseButton = collapseBtn
+    this.dock.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && !event.defaultPrevented) collapseBtn.click()
+    })
     leftPill.appendChild(collapseBtn)
 
     const iconURL = safeRuntimeURL('icons/icon128.png')
@@ -224,7 +245,6 @@
 
     // ── Right pill: view-mode dropdown + node count ─────────────────────────
     const rightPill = el('div', {}, { class: 'nx-pill nx-pill-right' })
-    this._rightPill = rightPill
 
     // view-mode dropdown (Tree / Outline / Full)
     const viewWrap = el('div', {}, { class: 'nx-viewmode' })
@@ -249,6 +269,23 @@
       self._viewMenuItems[m.id] = item
       menu.appendChild(item)
     })
+    const reset = el('button', {}, { class: 'nx-viewmode-item', type: 'button', text: 'Reset map view' })
+    reset.addEventListener('click', function () {
+      if (self.state.viewMode === 'outline') self.setViewMode('tree')
+      self.tree?.fitView()
+      self._closeViewMenu()
+      trigger.focus()
+    })
+    menu.appendChild(reset)
+    this.resetViewButton = reset
+    const pause = el('button', {}, { class: 'nx-viewmode-item', type: 'button', text: 'Pause chat access' })
+    pause.addEventListener('click', function (event) {
+      if (!event.isTrusted) return
+      self._closeViewMenu()
+      NX.setChatConsent(false)
+    })
+    menu.appendChild(pause)
+    this.pauseButton = pause
     viewWrap.appendChild(menu)
 
     trigger.addEventListener('click', function (e) {
@@ -261,9 +298,6 @@
     rightPill.appendChild(viewWrap)
     this._viewWrap = viewWrap
     this._viewTriggerIcon = triggerIcon
-    // Kept for _applyAuthState's show/hide of the control while gated.
-    this._viewToggle = viewWrap
-
     this._countBadge = el('span', {}, { class: 'nx-count', text: '0' })
     rightPill.appendChild(this._countBadge)
 
@@ -271,360 +305,47 @@
     this.dock.appendChild(header)
   }
 
-  // Auth is a hard gate: until you sign in to Nodea (the extension's OWN session,
-  // parallel to the website), the panel shows the login screen and the tree stays
-  // hidden — no using Nodea without an account. The footer carries the handoff +
-  // identity once you're in.
-  Panel.prototype._buildFooter = function () {
+  Panel.prototype._buildGeminiFooter = function () {
+    if (!NX.adapter || NX.adapter.source !== 'gemini') return
+
     const self = this
-    this._authMode = 'signin'
-    this._showPwd = false
-    this._footer = el('div', {}, { class: 'nx-footer' })
-    this.dock.appendChild(this._footer)
-    // Dismiss the account popup on any click outside it.
-    window.addEventListener('click', function () { self._closeAcctMenu() })
-  }
-
-  // Load the extension's stored session, then keep the panel in sync with any
-  // login / logout / token refresh (here or in another Claude tab).
-  Panel.prototype._initAuth = function () {
-    const self = this
-    if (!NX.auth) { this._applyAuthState(); return }
-    NX.auth.getSession().then(function (s) { self._session = s; self._applyAuthState() })
-    NX.auth.onChange(function (s) { self._session = s; self._applyAuthState() })
-  }
-
-  Panel.prototype._applyAuthState = function () {
-    this._authed = !!(this._session && this._session.user)
-    // The right pill (view-mode + count) is meaningless while gated; the left
-    // pill (collapse + brand) stays so the panel can still be dismissed.
-    if (this._rightPill) this._rightPill.style.display = this._authed ? '' : 'none'
-    if (!this._authed) this._disarmBranch()
-    this._renderFooter()
-    this._renderBody()
-  }
-
-  Panel.prototype._renderFooter = function () {
-    if (!this._footer) return
-    if (!this._authed) { this._footer.style.display = 'none'; this._footer.innerHTML = ''; this._openBtn = null; return }
-    this._footer.style.display = ''
-    this._footer.innerHTML = ''
-    this._renderAccount()
-  }
-
-  // ── Signed in: handoff + identity ──────────────────────────────────────────
-  // The identity collapses to a small initials avatar in the footer's bottom-left
-  // (mirrors the nodea.ai/app sidebar). Clicking it pops up the email + Log out.
-  Panel.prototype._renderAccount = function () {
-    const self = this
-    const email = (this._session.user && this._session.user.email) || 'your account'
-
-    const row = el('div', {}, { class: 'nx-foot-row' })
-
-    if (hostSource() === 'gemini') {
-      const note = el('div', {}, { class: 'nx-gemini-note' })
-      note.appendChild(el('span', {}, {
-        text: 'Viewed paths are saved locally. Gemini does not expose unopened alternatives or true branching.',
-      }))
-      const clear = el('button', {}, { class: 'nx-gemini-clear', type: 'button', text: 'Clear saved paths' })
-      clear.addEventListener('click', async function () {
-        clear.disabled = true
-        const ok = NX.adapter && NX.adapter.clearCachedTree
-          ? await NX.adapter.clearCachedTree(self.state.convId)
-          : false
-        clear.textContent = ok ? 'Cleared' : 'Could not clear'
-        setTimeout(function () {
-          clear.disabled = false
-          clear.textContent = 'Clear saved paths'
-        }, 1800)
-      })
-      note.appendChild(clear)
-      this._footer.appendChild(note)
-    }
-
-    const acct = el('div', {}, { class: 'nx-acct' })
-
-    // Popup (hidden until the avatar is clicked) — anchored above the avatar.
-    const menu = el('div', {}, { class: 'nx-acct-menu' })
-    menu.appendChild(el('div', {}, { class: 'nx-acct-menu-email', text: email, title: email }))
-    const logout = el('button', {}, { class: 'nx-acct-logout', text: 'Log out' })
-    logout.addEventListener('click', function () { self._logout() })
-    menu.appendChild(logout)
-    menu.addEventListener('click', function (e) { e.stopPropagation() })
-    acct.appendChild(menu)
-    this._acctMenu = menu
-    this._acctMenuOpen = false
-
-    const avatar = el('button', {}, {
-      class: 'nx-acct-avatar',
-      text: initialsForEmail(email),
-      title: 'Signed in to Nodea as ' + email,
-    })
-    avatar.addEventListener('click', function (e) {
-      e.stopPropagation()
-      self._toggleAcctMenu()
-    })
-    acct.appendChild(avatar)
-    row.appendChild(acct)
-
-    // Secondary, low-key upsell link to the full app's extra features.
-    const more = el('a', {}, {
-      class: 'nx-more-link',
-      html: 'More with Nodea&nbsp;→',
-      href: 'https://nodea.ai',
-      target: '_blank',
-      rel: 'noopener',
-      title: 'Merge branches, sticky notes, colors & search — only in the full app',
-    })
-    row.appendChild(more)
-
-    const btn = el('button', {}, { class: 'nx-open-btn', html: 'Open in Nodea&nbsp;→' })
-    btn.addEventListener('click', function () { self._openInNodea() })
-    this._openBtn = btn
-    row.appendChild(btn)
-
-    this._footer.appendChild(row)
-  }
-
-  Panel.prototype._toggleAcctMenu = function () {
-    if (this._acctMenuOpen) this._closeAcctMenu()
-    else this._openAcctMenu()
-  }
-  Panel.prototype._openAcctMenu = function () {
-    if (!this._acctMenu) return
-    this._acctMenu.style.display = 'flex'
-    this._acctMenuOpen = true
-  }
-  Panel.prototype._closeAcctMenu = function () {
-    if (!this._acctMenu) return
-    this._acctMenu.style.display = 'none'
-    this._acctMenuOpen = false
-  }
-
-  // ── Signed out: full-panel login (implements the "Nodea Login.html" design) ──
-  // An animated branch-map graphic (edges draw in, nodes pop, a packet travels
-  // the active path) over Nodea's dotted-grid surface, then the brand lockup,
-  // Sign in / Create account tabs, and email + password fields.
-  Panel.prototype._authTreeSVG = function () {
-    return (
-      '<svg class="nx-tree" viewBox="0 0 168 116" aria-label="A conversation branch map">' +
-        '<defs>' +
-          '<radialGradient id="nxHalo" cx="50%" cy="50%" r="50%">' +
-            '<stop offset="0" stop-color="#8b5cf6" stop-opacity=".55" />' +
-            '<stop offset="1" stop-color="#8b5cf6" stop-opacity="0" />' +
-          '</radialGradient>' +
-          '<path id="nxFlow" d="M84,18 C84,40 122,40 122,60 C122,80 138,82 138,100" />' +
-        '</defs>' +
-        '<path class="nx-edge nx-e1" style="--len:95" d="M84,18 C84,40 46,40 46,60" />' +
-        '<path class="nx-edge nx-active nx-e2" style="--len:95" d="M84,18 C84,40 122,40 122,60" />' +
-        '<path class="nx-edge nx-e3" style="--len:75" d="M122,60 C122,80 102,82 102,100" />' +
-        '<path class="nx-edge nx-active nx-e4" style="--len:75" d="M122,60 C122,80 138,82 138,100" />' +
-        '<circle class="nx-halo" cx="122" cy="60" r="17" fill="url(#nxHalo)" />' +
-        '<circle class="nx-halo nx-h2" cx="138" cy="100" r="17" fill="url(#nxHalo)" />' +
-        '<g class="nx-node nx-n1"><circle cx="84" cy="18" r="9.5" fill="#7c3aed" /><circle cx="84" cy="18" r="3.4" fill="#fff" /></g>' +
-        '<g class="nx-node nx-n2"><circle cx="46" cy="60" r="8.5" fill="#fff" stroke="#c4b5fd" stroke-width="3" /></g>' +
-        '<g class="nx-node nx-n3"><circle cx="122" cy="60" r="9.5" fill="#7c3aed" /><circle cx="122" cy="60" r="3.4" fill="#fff" /></g>' +
-        '<g class="nx-node nx-n4"><circle cx="102" cy="100" r="8.5" fill="#fff" stroke="#c4b5fd" stroke-width="3" /></g>' +
-        '<g class="nx-node nx-n5"><circle cx="138" cy="100" r="9.5" fill="#7c3aed" /><circle cx="138" cy="100" r="3.4" fill="#fff" /></g>' +
-        '<g class="nx-packet">' +
-          '<circle r="4.5" fill="#fff" stroke="#7c3aed" stroke-width="2.5">' +
-            '<animateMotion dur="3s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear">' +
-              '<mpath href="#nxFlow" />' +
-            '</animateMotion>' +
-          '</circle>' +
-        '</g>' +
-      '</svg>'
-    )
-  }
-
-  Panel.prototype._renderAuthScreen = function () {
-    const self = this
-    const mode = this._authMode
-    const SIGNUP = mode === 'signup'
-    const MAIL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>'
-    const LOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
-    const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>'
-    const EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-10-7-10-7a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><path d="m2 2 20 20"/></svg>'
-    const ARROW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>'
-    const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
-    const iconURL = safeRuntimeURL('icons/icon128.png')
-
-    const wrap = el('div', {}, { class: 'nx-login' })
-
-    // Backdrop: dotted-grid surface + faint background bezier edges.
-    wrap.appendChild(el('div', {}, { class: 'nx-login-stage' }))
-    wrap.appendChild(el('div', {}, {
-      class: 'nx-login-stage-edges',
-      html:
-        '<svg viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' +
-          '<path d="M180,140 C180,260 360,240 360,360" /><path d="M180,140 C180,300 60,320 60,440" />' +
-          '<path d="M1030,640 C1030,520 880,540 880,420" /><path d="M1030,640 C1030,720 1140,720 1140,760" />' +
-          '<circle cx="180" cy="140" r="6" /><circle cx="360" cy="360" r="5" /><circle cx="60" cy="440" r="5" />' +
-          '<circle cx="1030" cy="640" r="6" /><circle cx="880" cy="420" r="5" />' +
-        '</svg>',
+    const footer = el('div', {}, { class: 'nx-footer' })
+    const note = el('div', {}, { class: 'nx-gemini-note' })
+    note.appendChild(el('span', {}, {
+      text: 'Viewed paths are saved locally. Gemini does not expose unopened alternatives or true branching.',
     }))
-
-    const card = el('div', {}, { class: 'nx-login-card' })
-
-    // Animated branch map — what Nodea draws.
-    card.appendChild(el('div', {}, { class: 'nx-tree-wrap', html: this._authTreeSVG() }))
-
-    // Brand lockup.
-    const brand = el('div', {}, { class: 'nx-login-brand' })
-    const row = el('div', {}, { class: 'nx-login-brand-row' })
-    if (iconURL) row.appendChild(el('img', {}, { class: 'nx-login-ico', src: iconURL, alt: 'Nodea' }))
-    row.appendChild(el('span', {}, { class: 'nx-login-name', text: 'Nodea Tree' }))
-    brand.appendChild(row)
-    brand.appendChild(el('div', {}, { class: 'nx-login-tag', html: 'Branch maps <b>for ' + hostLabel() + '</b>' }))
-    card.appendChild(brand)
-
-    // Tabs.
-    const tabs = el('div', {}, { class: 'nx-login-tabs' })
-    ;[['signin', 'Sign in'], ['signup', 'Create account']].forEach(function (t) {
-      const b = el('button', {}, { class: 'nx-login-tab' + (mode === t[0] ? ' nx-active' : ''), type: 'button', text: t[1] })
-      b.addEventListener('click', function () {
-        if (self._authMode === t[0]) return
-        self._authMode = t[0]
-        self._rebuildAuthScreen()
-      })
-      tabs.appendChild(b)
+    const clear = el('button', {}, { class: 'nx-gemini-clear', type: 'button', text: 'Clear saved paths' })
+    clear.addEventListener('click', async function () {
+      clear.disabled = true
+      const ok = await NX.adapter.clearCachedTree(self.state.convId)
+      if (ok) NX.requestRefresh()
+      clear.textContent = ok ? 'Cleared' : 'Could not clear'
+      setTimeout(function () {
+        clear.disabled = false
+        clear.textContent = 'Clear saved paths'
+      }, 1800)
     })
-    card.appendChild(tabs)
-
-    // Email field.
-    const emailField = el('div', {}, { class: 'nx-login-field' })
-    emailField.appendChild(el('label', {}, { class: 'nx-login-label', text: 'Email' }))
-    const emailWrap = el('div', {}, { class: 'nx-login-input-wrap', html: MAIL })
-    const emailIn = el('input', {}, { class: 'nx-login-input', type: 'email', placeholder: 'you@example.com', autocomplete: 'email' })
-    if (this._authEmail) emailIn.value = this._authEmail
-    emailIn.addEventListener('input', function () { self._authEmail = emailIn.value })
-    emailWrap.appendChild(emailIn)
-    emailField.appendChild(emailWrap)
-    card.appendChild(emailField)
-
-    // Password field with eye toggle.
-    const pwField = el('div', {}, { class: 'nx-login-field' })
-    pwField.appendChild(el('label', {}, { class: 'nx-login-label', text: 'Password' }))
-    const pwWrap = el('div', {}, { class: 'nx-login-input-wrap', html: LOCK })
-    const pwdIn = el('input', {}, {
-      class: 'nx-login-input', type: this._showPwd ? 'text' : 'password',
-      placeholder: '••••••••', autocomplete: SIGNUP ? 'new-password' : 'current-password',
-    })
-    pwWrap.appendChild(pwdIn)
-    const eye = el('button', {}, { class: 'nx-login-eye', type: 'button', 'aria-label': 'Show password', html: this._showPwd ? EYE_OFF : EYE })
-    eye.addEventListener('click', function () {
-      self._showPwd = !self._showPwd
-      pwdIn.type = self._showPwd ? 'text' : 'password'
-      eye.innerHTML = self._showPwd ? EYE_OFF : EYE
-      pwdIn.focus()
-    })
-    pwWrap.appendChild(eye)
-    pwField.appendChild(pwWrap)
-    card.appendChild(pwField)
-
-    // Stay signed in + Forgot.
-    const rowBetween = el('div', {}, { class: 'nx-login-row-between' })
-    const remember = el('label', {}, { class: 'nx-login-remember' })
-    const cb = el('input', {}, { type: 'checkbox' })
-    cb.checked = true
-    remember.appendChild(cb)
-    remember.appendChild(el('span', {}, { class: 'nx-login-box', html: CHECK }))
-    remember.appendChild(document.createTextNode('Stay signed in'))
-    rowBetween.appendChild(remember)
-    const forgot = el('a', {}, { class: 'nx-login-forgot', href: 'https://nodea.ai/login', target: '_blank', rel: 'noopener', text: 'Forgot?' })
-    rowBetween.appendChild(forgot)
-    card.appendChild(rowBetween)
-
-    // Inline message (validation / auth errors / notices).
-    const msg = el('div', {}, { class: 'nx-login-msg' })
-    card.appendChild(msg)
-    const setMsg = function (text, kind) {
-      msg.textContent = text || ''
-      msg.className = 'nx-login-msg' + (text ? ' nx-show nx-' + kind : '')
-    }
-
-    // Submit.
-    const submitLabel = SIGNUP ? 'Create account' : 'Sign in'
-    const submit = el('button', {}, { class: 'nx-login-submit', type: 'button', html: '<span>' + submitLabel + '</span>' + ARROW })
-    card.appendChild(submit)
-
-    const submitForm = function () {
-      const email = emailIn.value.trim()
-      const password = pwdIn.value
-      if (!/.+@.+\..+/.test(email)) { setMsg('Enter a valid email.', 'error'); emailIn.focus(); return }
-      if (!password || (SIGNUP && password.length < 8)) {
-        setMsg(SIGNUP ? 'Password needs at least 8 characters.' : 'Enter your password.', 'error')
-        pwdIn.focus(); return
-      }
-      submit.disabled = true
-      submit.innerHTML = '<span>' + (SIGNUP ? 'Creating…' : 'Just a sec…') + '</span>'
-      setMsg('')
-      const op = SIGNUP ? NX.auth.signUp(email, password) : NX.auth.signIn(email, password)
-      op.then(function (r) {
-        if (r && r.ok && r.session) {
-          self._session = r.session
-          self._authEmail = ''
-          self._applyAuthState() // tree unlocks
-        } else if (r && r.ok && r.needsConfirm) {
-          self._authMode = 'signin'
-          self._pendingNotice = { text: 'Check your email to confirm, then sign in.', kind: 'ok' }
-          self._rebuildAuthScreen()
-        } else {
-          submit.disabled = false
-          submit.innerHTML = '<span>' + submitLabel + '</span>' + ARROW
-          setMsg((r && r.error) || 'Something went wrong.', 'error')
-        }
-      })
-    }
-    submit.addEventListener('click', submitForm)
-    ;[emailIn, pwdIn].forEach(function (inp) {
-      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); submitForm() } })
-    })
-
-    // Footer — separate-login note + terms.
-    card.appendChild(el('p', {}, {
-      class: 'nx-login-foot',
-      html: 'Your extension login is separate from the website.<br/>By continuing you agree to the ' +
-        '<a href="https://nodea.ai/privacy" target="_blank" rel="noopener">Terms</a> &amp; ' +
-        '<a href="https://nodea.ai/privacy" target="_blank" rel="noopener">Privacy</a>.',
-    }))
-
-    wrap.appendChild(card)
-
-    if (this._pendingNotice) { setMsg(this._pendingNotice.text, this._pendingNotice.kind); this._pendingNotice = null }
-
-    return wrap
+    note.appendChild(clear)
+    footer.appendChild(note)
+    this.dock.appendChild(footer)
+    this.geminiFooter = footer
   }
 
-  // Force the gated body to rebuild the login screen (tab/mode switches, notices).
-  Panel.prototype._rebuildAuthScreen = function () {
-    if (this._authed || !this.body) return
-    this.body.innerHTML = ''
-    this.body.appendChild(this._renderAuthScreen())
-  }
-
-  Panel.prototype._logout = function () {
-    this._session = null
-    this._authMode = 'signin'
-    this._applyAuthState()
-    if (NX.auth) NX.auth.signOut()
-  }
 
   Panel.prototype._buildColorMenu = function () {
     const self = this
     const menu = el('div', { display: 'none' }, { class: 'nx-color-menu' })
     NX.PALETTE.forEach(function (p) {
-      const sw = el('button', {}, { class: 'nx-swatch', title: p.label })
+      const sw = el('button', {}, { class: 'nx-swatch', type: 'button', title: p.label, 'aria-label': p.label })
       sw.style.background = p.hex || 'transparent'
       if (!p.hex) sw.innerHTML =
         '<svg width="12" height="12" viewBox="0 0 12 12"><line x1="2" y1="10" x2="10" y2="2" stroke="var(--nx-text-muted)" stroke-width="1.4"/></svg>'
       sw.addEventListener('click', function (e) {
         e.stopPropagation()
-        if (self._colorTarget) {
-          if (p.hex) self.state.colors[self._colorTarget] = p.hex
-          else delete self.state.colors[self._colorTarget]
+        if (self._colorTarget !== null) {
+          self.state.colors = { ...self.state.colors, [self._colorTarget]: p.hex }
           self._persistColors()
-          self.tree.render()
+          self._renderBody()
         }
         self._closeColorMenu()
       })
@@ -637,7 +358,11 @@
 
   Panel.prototype._openColorMenu = function (pairId, x, y) {
     this._colorTarget = pairId
-    Object.assign(this._colorMenu.style, { display: 'flex', left: x + 'px', top: y + 'px' })
+    this._colorMenu.style.display = 'flex'
+    const view = viewport()
+    const menu = this._colorMenu.getBoundingClientRect()
+    this._colorMenu.style.left = clamp(x, view.x + 4, view.x + view.width - menu.width - 4) + 'px'
+    this._colorMenu.style.top = clamp(y, view.y + 4, view.y + view.height - menu.height - 4) + 'px'
   }
   Panel.prototype._closeColorMenu = function () {
     this._colorTarget = null
@@ -652,49 +377,39 @@
   // ── Outline view (port of OutlineView) ────────────────────────────────────
   Panel.prototype._renderOutline = function () {
     const self = this
-    const pairs = NX.buildPairs(this.state.nodes || [])
-    const childrenMap = new Map()
-    for (const p of pairs) {
-      const k = p.parentPairId
-      if (!childrenMap.has(k)) childrenMap.set(k, [])
-      childrenMap.get(k).push(p)
-    }
+    const pairs = this.state.pairs
     // paddingTop clears the floating header pills (outline starts at dock top).
     const wrap = el('div', { flex: '1', overflowY: 'auto', paddingTop: '56px' })
     if (pairs.length === 0) {
       wrap.appendChild(el('div', { padding: '20px', color: 'var(--nx-text-muted)', fontSize: '12px', textAlign: 'center' }, { html: 'Nodes will appear<br>as you chat' }))
       return wrap
     }
-    function renderBranch(pairId, depth) {
-      const children = childrenMap.get(pairId) || childrenMap.get(pairId === null ? undefined : pairId) || []
-      children.forEach(function (pair) {
-        const isActive =
-          pair.id === self.state.selectedNodeId ||
-          pair.userNode.id === self.state.selectedNodeId ||
-          (pair.aiNode && pair.aiNode.id === self.state.selectedNodeId)
-        const title = NX.generateTitle(pair.userNode.content)
-        const summary = pair.aiNode ? NX.generateSummary(pair.aiNode.content) : ''
-        const short = summary.length > 80 ? summary.slice(0, 77) + '…' : summary
-        const row = el('div', {
-          paddingLeft: 12 + depth * 16 + 'px',
-          paddingRight: '12px',
-          paddingTop: '7px',
-          paddingBottom: '7px',
-          cursor: 'pointer',
-          background: isActive ? 'var(--nx-node-active-bg)' : 'transparent',
-          borderLeft: isActive ? '2px solid var(--nx-accent)' : '2px solid transparent',
-          borderBottom: '1px solid var(--nx-border)',
-        })
-        row.appendChild(el('div', { fontSize: '12px', fontWeight: '600', color: 'var(--nx-text-primary)', lineHeight: '1.35' }, { text: title }))
-        if (short) row.appendChild(el('div', { fontSize: '11px', color: 'var(--nx-text-muted)', lineHeight: '1.4', marginTop: '2px' }, { text: short }))
-        row.addEventListener('click', function () {
-          self._onNodeSelect(pair.aiNode ? pair.aiNode.id : pair.userNode.id, pair)
-        })
-        wrap.appendChild(row)
-        renderBranch(pair.id, depth + 1)
+    for (const { pair, depth } of NX.pairTraversal(pairs).order) {
+      const isActive =
+        pair.id === self.state.selectedNodeId ||
+        pair.userNode.id === self.state.selectedNodeId ||
+        (pair.aiNode && pair.aiNode.id === self.state.selectedNodeId)
+      const title = NX.generateTitle(pair.userNode.content)
+      const summary = pair.aiNode ? NX.generateSummary(pair.aiNode.content) : ''
+      const short = summary.length > 80 ? summary.slice(0, 77) + '…' : summary
+      const color = NX.getPairColor(self.state.colors, pair)
+      const row = el('div', {
+        paddingLeft: 12 + depth * 16 + 'px',
+        paddingRight: '12px',
+        paddingTop: '7px',
+        paddingBottom: '7px',
+        cursor: 'pointer',
+        background: isActive ? 'var(--nx-node-active-bg)' : 'transparent',
+        borderLeft: '2px solid ' + (color || (isActive ? 'var(--nx-accent)' : 'transparent')),
+        borderBottom: '1px solid var(--nx-border)',
       })
+      row.appendChild(el('div', { fontSize: '12px', fontWeight: '600', color: 'var(--nx-text-primary)', lineHeight: '1.35' }, { text: title }))
+      if (short) row.appendChild(el('div', { fontSize: '11px', color: 'var(--nx-text-muted)', lineHeight: '1.4', marginTop: '2px' }, { text: short }))
+      row.addEventListener('click', function () {
+        self._onNodeSelect(pair.aiNode ? pair.aiNode.id : pair.userNode.id, pair)
+      })
+      wrap.appendChild(row)
     }
-    renderBranch(null, 0)
     return wrap
   }
 
@@ -704,9 +419,10 @@
     this.state.selectedNodeId = id
     if (this.state.viewMode === 'outline') this._renderBody()
     else this.tree && this.tree.render()
-    this._selectedPair = pair
-    if (pair && canWrite()) {
-      const pairs = NX.buildPairs(this.state.nodes || [])
+    this._jump?.abort()
+    if (pair && canWrite() && !pair.assistantOnly && !this.state.visibleOnly &&
+        NX.write.supportsBranching?.() !== false) {
+      const pairs = this.state.pairs
       const target = pairs.find((p) => p.id === pair.id) || pair
       // Arm branching only when forking from here differs from a normal send.
       // The tip of the path the host is already displaying is the most common
@@ -719,9 +435,9 @@
         if (res && !res.ok) self._setArmStatus('Couldn’t jump to this branch (' + res.reason + ')')
       })
     } else if (pair && NX.adapter && NX.adapter.revealNode) {
-      // Visualize-only hosts (ChatGPT / Gemini): best-effort scroll to the
-      // message in the host's own thread.
-      NX.adapter.revealNode(pair.aiNode || pair.userNode)
+      this._disarmBranch()
+      this._jump = new AbortController()
+      NX.adapter.revealNode(pair.aiNode || pair.userNode, this.state, this._jump.signal)
     }
   }
 
@@ -760,6 +476,7 @@
   }
 
   Panel.prototype._disarmBranch = function () {
+    this._jump?.abort()
     this._armed = null
     if (this._armBar) this._armBar.style.display = 'none'
   }
@@ -768,59 +485,51 @@
     if (this._armStatus) this._armStatus.textContent = msg
   }
 
-  // Intercept Claude's native send (Enter / Send button) while armed, and
-  // reroute it to fork from the selected node instead of appending at the leaf.
-  // No-op on visualize-only hosts (no write driver → branching never arms).
+  // Redirect a plain send from the active chat composer to the armed branch.
   Panel.prototype._installSendInterceptor = function () {
     const self = this
     if (!canWrite()) return
-    // Primary selector plus a fallback for testid churn — Claude's composer has
-    // been a ProseMirror contenteditable throughout.
-    const composerEl = function () {
-      return (
-        document.querySelector('[data-testid="chat-input"]') ||
-        document.querySelector('div.ProseMirror[contenteditable="true"]')
-      )
-    }
-    const readComposer = function () {
-      const ci = composerEl()
-      return ci ? (ci.textContent || '') : ''
-    }
-    const clearComposer = function () {
-      const ci = composerEl()
-      if (!ci) return
-      ci.focus()
-      document.execCommand('selectAll', false, null)
-      document.execCommand('delete', false, null)
-    }
     self._restoreComposer = function (text) {
-      const ci = composerEl()
-      if (!ci) return
+      const ci = NX.write.composerEl()
+      if (!ci || ci.textContent.trim()) return false
       ci.focus()
-      document.execCommand('selectAll', false, null)
-      document.execCommand('delete', false, null)
-      document.execCommand('insertText', false, text)
+      return document.execCommand('insertText', false, text)
     }
-    const trigger = function (e) {
-      const text = readComposer().trim()
-      if (!text) return false // empty: let Claude handle normally
-      e.preventDefault()
-      e.stopImmediatePropagation()
-      clearComposer()
+    const trigger = function (event, composer) {
+      const text = composer.textContent
+      if (!text.trim()) return
+      const zone = composer.closest('form') || composer.parentElement
+      if (zone?.querySelector('[data-testid*="attachment" i], [data-testid*="file-pill" i]')) {
+        self._disarmBranch()
+        return
+      }
+      composer.focus()
+      const selection = window.getSelection()
+      const range = document.createRange()
+      range.selectNodeContents(composer)
+      selection.removeAllRanges()
+      selection.addRange(range)
+      if (!document.execCommand('delete', false, null)) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
       self._performFork(self._armed, text)
-      return true
     }
-    document.addEventListener('keydown', function (e) {
-      if (!self._armed) return
-      if (e.key === 'Escape') { self._disarmBranch(); return }
-      const ci = e.target.closest &&
-        e.target.closest('[data-testid="chat-input"], div.ProseMirror[contenteditable="true"]')
-      if (ci && e.key === 'Enter' && !e.shiftKey) trigger(e)
+    document.addEventListener('keydown', function (event) {
+      if (!self._armed || !self._dockOpen || !event.isTrusted || event.isComposing) return
+      if (event.key === 'Escape') { self._disarmBranch(); return }
+      if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
+      const composer = NX.write.composerEl()
+      if (composer?.contains(event.target)) trigger(event, composer)
     }, true)
-    document.addEventListener('click', function (e) {
-      if (!self._armed) return
-      const btn = e.target.closest && e.target.closest('button')
-      if (btn && /^send\b/i.test(btn.getAttribute('aria-label') || '')) trigger(e)
+    document.addEventListener('click', function (event) {
+      if (!self._armed || !self._dockOpen || !event.isTrusted) return
+      const button = event.target.closest?.('button')
+      const composer = NX.write.composerEl()
+      if (!button || !composer || button.disabled) return
+      const form = composer.closest('form')
+      if (form && !form.contains(button)) return
+      if (button.matches('[data-testid="send-button"], [data-testid="composer-submit-button"]') ||
+          (form && /^send\b/i.test(button.getAttribute('aria-label') || ''))) trigger(event, composer)
     }, true)
   }
 
@@ -828,16 +537,21 @@
     const self = this
     if (!target || !NX.write) return
     this._armed = null // stop intercepting so our own programmatic send isn't blocked
+    const conversation = this.state.convId
+    const stillHere = () => self.chatAccess && conversation === NX.adapter.conversationIdFromUrl()
     this._setArmStatus('Branching…')
-    const pairs = NX.buildPairs(this.state.nodes || [])
+    const pairs = this.state.pairs
     const t = pairs.find((p) => p.id === target.id) || target
-    NX.write.forkFromNode(pairs, t, text).then(function (res) {
+    NX.write.forkFromNode(pairs, t, text, stillHere).then(function (res) {
+      if (!stillHere()) return
       if (res && res.ok) {
         self._setArmStatus(res.mode === 'continue' ? 'Continuing…' : 'Branch created — generating…')
         if (NX.requestRefresh) {
           setTimeout(NX.requestRefresh, 2500)
           setTimeout(NX.requestRefresh, 6000)
-          setTimeout(function () { NX.requestRefresh(); self._disarmBranch() }, 9000)
+          setTimeout(function () {
+            if (stillHere() && !self._armed) { NX.requestRefresh(); self._disarmBranch() }
+          }, 9000)
         } else {
           setTimeout(function () { self._disarmBranch() }, 4000)
         }
@@ -845,7 +559,7 @@
         self._failFork(text, (res && res.reason) || 'unknown')
       }
     }).catch(function (err) {
-      self._failFork(text, (err && err.message) || 'unexpected error')
+      if (stillHere()) self._failFork(text, (err && err.message) || 'unexpected error')
     })
   }
 
@@ -856,9 +570,9 @@
   // reason and how to retry.
   Panel.prototype._failFork = function (text, reason) {
     this._armed = null
-    this._restoreComposer && this._restoreComposer(text)
+    const restored = this._restoreComposer?.(text)
     if (this._armLabel) this._armLabel.textContent = 'Branch failed'
-    this._setArmStatus(reason + ' — prompt restored. Enter sends normally; click a node to retry.')
+    this._setArmStatus(restored ? reason + ' — prompt restored. Enter sends normally.' : reason + ' — check your chat draft before retrying.')
     if (this._armBar) this._armBar.style.display = 'flex'
   }
 
@@ -880,219 +594,363 @@
   }
 
   Panel.prototype._renderBody = function () {
-    // Gate: no tree until signed in. Keep an already-mounted login screen as-is
-    // (a background tree update must not wipe a half-typed email/password).
-    if (!this._authed) {
-      if (this.body.querySelector('.nx-login')) return
-      this.body.innerHTML = ''
-      this.body.appendChild(this._renderAuthScreen())
+    if (!this.chatAccess) {
+      this.tree = null
+      this.resetViewButton.hidden = true
+      this.pauseButton.hidden = true
+      if (this.geminiFooter) this.geminiFooter.hidden = true
+      if (this.body.firstChild?.className === 'nx-privacy-notice') return
+      const notice = el('div', {}, { class: 'nx-privacy-notice' })
+      notice.appendChild(el('p', {}, {
+        text: 'Nodea Tree uses your existing chat-site session to read the messages in the open conversation and draw its map. Viewed Gemini paths are saved in this Chrome profile. Nodea receives no chat content.',
+      }))
+      const button = el('button', {}, { class: 'nx-privacy-action', type: 'button', text: 'Allow chat access' })
+      button.addEventListener('click', function (event) {
+        if (event.isTrusted) NX.setChatConsent(true)
+      })
+      notice.appendChild(button)
+      this.body.replaceChildren(notice)
       return
     }
-    // swap body content
-    this.body.innerHTML = ''
+    this.resetViewButton.hidden = false
+    this.pauseButton.hidden = false
+    if (this.geminiFooter) this.geminiFooter.hidden = false
     if (this.state.viewMode === 'outline') {
-      this.body.appendChild(this._renderOutline())
+      this.body.replaceChildren(this._renderOutline())
     } else {
-      // rebuild canvas (TreeView appends its own container)
-      this.tree = new NX.TreeView(this.body, this.state, {
-        onSelect: (id, pair) => this._onNodeSelect(id, pair),
-        onColorMenu: (pairId, x, y) => this._openColorMenu(pairId, x, y),
-      })
+      if (!this.tree) {
+        this.body.replaceChildren()
+        this.tree = new NX.TreeView(this.body, this.state, {
+          onSelect: (id, pair) => this._onNodeSelect(id, pair),
+          onColorMenu: (pairId, x, y) => this._openColorMenu(pairId, x, y),
+        })
+      } else if (!this.tree.container.isConnected) {
+        this.body.replaceChildren(this.tree.container)
+      }
       this.tree.render()
     }
   }
 
-  // ── Push Claude's content over so the fixed panel never covers it ──────────
-  // We reserve space by putting a right margin on <body>: Claude's chat column is
-  // a %-width child of <body>, so the margin reflows it leftward, while the panel
-  // (position:fixed) ignores the margin and stays flush against the reclaimed
-  // edge. Deliberately NOT <main>: on a real conversation page (/chat/<uuid>)
-  // there is no <main> element — it only exists on /new — so targeting <main>
-  // pushed nothing on the very pages where the panel actually mounts. No
-  // transition: drag-resize sets a new width every pointermove, and easing each
-  // step would make the content lag behind the dock edge.
-  Panel.prototype._pushContent = function (width) {
-    if (!this._pushStyle) {
-      this._pushStyle = document.createElement('style')
-      this._pushStyle.id = 'nx-push-style'
-      document.head.appendChild(this._pushStyle)
+  Panel.prototype.setChatAccess = function (enabled) {
+    if (this.chatAccess === enabled) return
+    this.chatAccess = enabled
+    if (!enabled) {
+      this._disarmBranch()
+      this.update({ nodes: [], convId: null, currentLeaf: null, convName: 'Conversation' })
+    } else {
+      this._renderBody()
     }
-    // SPA head churn can detach the style tag; re-append or the push silently
-    // stops and the panel covers content.
-    if (!this._pushStyle.isConnected) document.head.appendChild(this._pushStyle)
-    const w = Math.max(0, width | 0)
-    if (!w) { this._pushStyle.textContent = ''; return }
-    // Host-specific override: some hosts pin their whole app shell to the full
-    // viewport width and clip overflow, so a right margin on <body> shifts
-    // nothing and the chat slides UNDER the panel (Gemini). Those adapters
-    // supply their own reflow CSS; everyone else uses the default below.
-    if (NX.adapter && typeof NX.adapter.pushContentCSS === 'function') {
-      this._pushStyle.textContent = NX.adapter.pushContentCSS(w) || ''
-      return
+  }
+
+  Panel.prototype._watchHostLayout = function () {
+    const self = this
+    const overlays = NATIVE_DIALOGS + (NX.adapter.host === 'chatgpt' ? ', ' + RIGHT_PANELS : '')
+    const relevant = overlays + ', ' + CHAT_SURFACE
+    let frame = 0
+    let themeChanged = false
+    function schedule(sampleTheme = false) {
+      themeChanged ||= sampleTheme
+      if (frame) return
+      frame = requestAnimationFrame(function () {
+        frame = 0
+        if (themeChanged) self._applyTheme()
+        themeChanged = false
+        self._refreshHostLayout()
+      })
     }
-    // Default: the margin reflows normal content, but position:fixed elements
-    // (toasts, dialogs, right-anchored controls) stay viewport-relative and end
-    // up UNDER the panel. The transform makes <body> the containing block for
-    // its fixed descendants, so right-anchored fixed elements shift left with
-    // the margin too. Safe on these hosts because none of them scroll the body
-    // itself (inner columns scroll), and our own dock lives on <html>, outside
-    // the transformed subtree.
-    this._pushStyle.textContent =
-      'html { overflow-x: hidden !important; }' +
-      'body { width: calc(100vw - ' + w + 'px) !important; min-width: 0 !important;' +
-      ' margin: 0 ' + w + 'px 0 0 !important; transform: translateX(0) !important; }'
+    const observer = new MutationObserver((changes) => {
+      const chat = document.querySelector(CHAT_SURFACE)
+      for (const change of changes) {
+        const target = change.target
+        if (change.type === 'attributes') {
+          if (target === document.documentElement || target === document.body || (chat && target.contains(chat))) {
+            schedule(true)
+          } else if (target.matches(relevant) || target.closest(overlays) || target.querySelector(overlays)) {
+            schedule()
+          }
+          continue
+        }
+        for (const node of [...change.addedNodes, ...change.removedNodes]) {
+          if (node instanceof Element && (node.matches(relevant) || node.querySelector(relevant))) schedule(true)
+        }
+      }
+    })
+    const themeAttrs = ['class', 'style', 'data-theme', 'data-color-scheme']
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: themeAttrs })
+    observer.observe(document.body, {
+      subtree: true, childList: true, attributes: true,
+      attributeFilter: ['aria-hidden', 'aria-modal', 'open', 'hidden', 'inert', 'role', 'data-state', ...themeAttrs],
+    })
+    const onOverlayMotion = (event) => {
+      if (event.target instanceof Element && event.target.closest(overlays)) schedule()
+    }
+    for (const event of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) {
+      document.addEventListener(event, onOverlayMotion, true)
+    }
+    const resize = () => schedule(true)
+    window.addEventListener('resize', resize)
+    window.visualViewport?.addEventListener('resize', resize)
+    window.visualViewport?.addEventListener('scroll', resize)
+    this._applyTheme()
+  }
+
+  Panel.prototype._hostHasOverlay = function () {
+    const isChatGPT = NX.adapter.host === 'chatgpt'
+    const selectors = isChatGPT ? NATIVE_DIALOGS + ', ' + RIGHT_PANELS : NATIVE_DIALOGS
+    const width = window.innerWidth
+    const height = window.innerHeight
+    const bodyRight = document.body.getBoundingClientRect().right
+    for (const surface of document.querySelectorAll(selectors)) {
+      if (this.root.contains(surface) || surface.closest('[hidden], [inert], [aria-hidden="true"], [data-state="closed"]')) continue
+      if (surface.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) continue
+      const rect = surface.getBoundingClientRect()
+      if (rect.width < 1 || rect.height < 1 || rect.right <= 0 || rect.left >= width ||
+          rect.bottom <= 0 || rect.top >= height) continue
+      const style = getComputedStyle(surface)
+      if (style.visibility !== 'visible' || style.opacity === '0') continue
+      if (surface.matches(NATIVE_DIALOGS)) return true
+      // ChatGPT also opens non-modal side views. Exclude narrow controls and the
+      // ordinary left navigation, including while the chat is squeezed by Nodea.
+      const minimumHeight = surface.matches(NAMED_PANELS) ? 24 : 140
+      const rightAligned = Math.abs(rect.right - width) <= 36 || Math.abs(rect.right - bodyRight) <= 36
+      const rightSide = rect.left > 100 && rect.left + rect.width / 2 > Math.min(width, bodyRight) * 0.55
+      if (rect.width >= 170 && rect.height >= minimumHeight && rightAligned &&
+          (rightSide || (surface.matches(NAMED_PANELS) && rect.width >= Math.min(width, bodyRight) * 0.9))) return true
+    }
+    return false
+  }
+
+  Panel.prototype._refreshHostLayout = function () {
+    const view = viewport()
+    const compact = view.width < COMPACT_WIDTH
+    this.collapsed = this.collapsePreference ?? compact
+    const obstructed = this._visible && this._hostHasOverlay()
+    // A viewer can disappear through CSS alone, without a DOM mutation.
+    if (obstructed) {
+      this._overlayCheck ||= setTimeout(() => {
+        this._overlayCheck = 0
+        this._refreshHostLayout()
+      }, 320)
+    } else if (this._overlayCheck) {
+      clearTimeout(this._overlayCheck)
+      this._overlayCheck = 0
+    }
+    const open = this._visible && !obstructed && !this.collapsed
+    const width = Math.min(this.width, compact ? view.width : view.width - 440)
+    const opened = open && !this._dockOpen
+    this._dockOpen = open
+    this.root.hidden = !this._visible || obstructed
+    this.dock.hidden = !open
+    this.launcher.hidden = open || this.launcherHidden
+    if (this.root.hidden || this.launcher.hidden) this._closeLauncherMenu()
+    this.dock.style.width = width + 'px'
+    if (!open) {
+      this._disarmBranch()
+      this._closeColorMenu()
+      this._closeViewMenu()
+    }
+    this._placeLauncher()
+    this._reserveSpace(open && !compact ? width : 0)
+    if (opened && this.chatAccess) this._renderBody()
+  }
+
+  Panel.prototype._reserveSpace = function (width) {
+    const root = document.documentElement
+    if (width === this._reservedWidth) return
+    this._reservedWidth = width
+    if (width > 0) {
+      root.style.setProperty('--nodea-dock-width', width + 'px')
+      root.setAttribute('data-nodea-dock', NX.adapter.host)
+    } else {
+      root.style.removeProperty('--nodea-dock-width')
+      root.removeAttribute('data-nodea-dock')
+    }
   }
 
   Panel.prototype.setCollapsed = function (collapsed) {
-    this.collapsed = collapsed
-    if (collapsed) {
-      this.dock.style.display = 'none'
-      this._showStrip()
-      this._pushContent(48)
-    } else {
-      if (this._strip) this._strip.style.display = 'none'
-      this.dock.style.display = 'flex'
-      this._pushContent(this.width)
-      this.tree && this.tree.render()
-    }
-  }
-  Panel.prototype.toggle = function () { this.setCollapsed(!this.collapsed) }
-
-  Panel.prototype._showStrip = function () {
-    const self = this
-    if (!this._strip) {
-      const strip = el('div', {}, { class: 'nx-strip' })
-      // The purple Nodea app logo IS the expand control while collapsed — click
-      // it to bring the diagram back out (same as the arrow).
-      const iconURL = safeRuntimeURL('icons/icon128.png')
-      if (iconURL) {
-        const logo = el('img', {}, { class: 'nx-strip-logo', src: iconURL, alt: 'Expand Nodea tree', title: 'Expand tree' })
-        logo.addEventListener('click', function () { self.setCollapsed(false) })
-        strip.appendChild(logo)
-      }
-      const b = el('button', {}, { class: 'nx-icon-btn nx-strip-btn', title: 'Expand tree', html: ICONS.expand })
-      b.addEventListener('click', function () { self.setCollapsed(false) })
-      strip.appendChild(b)
-      this._strip = strip
-      this.root.appendChild(strip)
-    }
-    this._strip.style.display = 'flex'
+    this.collapsePreference = collapsed
+    savePreference('nx-panel-collapsed', collapsed)
+    this._refreshHostLayout()
+    if (this._dockOpen) NX.requestRefresh?.()
   }
 
-  // ── Open in Nodea (structured tree import) ────────────────────────────────
-  // Hand the WHOLE branch tree to Nodea so it rebuilds the real node graph
-  // (every branch, with parent links + source ids), not pasted Markdown. We
-  // open the Nodea tab with `noopener`, so we can't postMessage it directly;
-  // instead we stash the payload in chrome.storage and the Nodea-side content
-  // script bridge (src/bridge.js) relays it into the logged-in app tab, which
-  // inserts it via Nodea's normal Supabase path. Stamping each node with its
-  // Claude message id is what later lets "Update Conversation" diff & re-sync.
-  Panel.prototype._openInNodea = async function () {
-    const self = this
-    // Gate the handoff on the extension's own Nodea session.
-    if (!this._session || !this._session.user) { this._renderFooter(); return }
-    const setBtn = function (html, disabled) {
-      if (self._openBtn) { self._openBtn.innerHTML = html; self._openBtn.disabled = !!disabled }
+  Panel.prototype.toggle = function () {
+    if (this.collapsed && this.launcherHidden) {
+      this.launcherHidden = false
+      savePreference(LAUNCHER_HIDDEN_KEY, false)
     }
-    const nodes = (this.state.nodes || []).map(function (n) {
-      return {
-        id: n.id,
-        parent_id: n.parent_id || null,
-        role: n.role === 'assistant' ? 'assistant' : 'user',
-        content: n.content || '',
-        created_at: n.created_at || null,
-      }
+    this.setCollapsed(!this.collapsed)
+  }
+
+  Panel.prototype._placeLauncher = function () {
+    const bounds = launcherBounds()
+    this.launcher.style.left = bounds.left + bounds.width * this.launcherPosition.x + 'px'
+    this.launcher.style.top = bounds.top + bounds.height * this.launcherPosition.y + 'px'
+    if (!this.launcherMenu.hidden) this._placeLauncherMenu()
+  }
+
+  Panel.prototype._placeLauncherMenu = function () {
+    const view = viewport()
+    const logo = this.launcher.getBoundingClientRect()
+    const menu = this.launcherMenu.getBoundingClientRect()
+    const margin = 8
+    const below = logo.bottom + 6
+    const top = below + menu.height <= view.y + view.height - margin ? below : logo.top - menu.height - 6
+    this.launcherMenu.style.left = clamp(logo.right - menu.width, view.x + margin, view.x + view.width - menu.width - margin) + 'px'
+    this.launcherMenu.style.top = clamp(top, view.y + margin, view.y + view.height - menu.height - margin) + 'px'
+  }
+
+  Panel.prototype._closeLauncherMenu = function () {
+    if (this.launcherMenu.hidden) return
+    this.launcherMenu.hidden = true
+    this.launcher.setAttribute('aria-expanded', 'false')
+  }
+
+  Panel.prototype._moveLauncher = function (left, top) {
+    const bounds = launcherBounds()
+    if (bounds.width) this.launcherPosition.x = clamp((left - bounds.left) / bounds.width, 0, 1)
+    if (bounds.height) this.launcherPosition.y = clamp((top - bounds.top) / bounds.height, 0, 1)
+    this._placeLauncher()
+  }
+
+  Panel.prototype._buildLauncher = function () {
+    const self = this
+    const button = el('button', { width: LAUNCHER_SIZE + 'px', height: LAUNCHER_SIZE + 'px' }, {
+      class: 'nx-launcher', type: 'button',
+      'aria-label': 'Open Nodea Tree', 'aria-controls': 'nodea-tree-dock',
+      'aria-haspopup': 'menu', 'aria-expanded': 'false',
+      title: 'Open Nodea Tree. Drag to move or right-click to hide.',
     })
-    if (!nodes.length) {
-      setBtn('Nothing to import', false)
-      setTimeout(function () { setBtn('Open in Nodea&nbsp;→', false) }, 1800)
-      return
+    this.dock.id = 'nodea-tree-dock'
+    const iconURL = safeRuntimeURL('icons/icon128.png')
+    if (iconURL) button.appendChild(el('img', {}, { src: iconURL, alt: '', draggable: 'false' }))
+    else button.textContent = 'N'
+    this.launcher = button
+    this.root.appendChild(button)
+
+    const menu = el('div', {}, { class: 'nx-launcher-menu', role: 'menu', 'aria-label': 'Nodea logo' })
+    menu.hidden = true
+    const hide = el('button', {}, { type: 'button', role: 'menuitem', text: 'Hide Nodea logo' })
+    menu.appendChild(hide)
+    this.launcherMenu = menu
+    this.root.appendChild(menu)
+
+    function openMenu(event) {
+      event.preventDefault()
+      menu.hidden = false
+      button.setAttribute('aria-expanded', 'true')
+      self._placeLauncherMenu()
+      hide.focus({ preventScroll: true })
     }
+    button.addEventListener('contextmenu', openMenu)
+    hide.addEventListener('click', function () {
+      self.launcherHidden = true
+      savePreference(LAUNCHER_HIDDEN_KEY, true)
+      self._refreshHostLayout()
+    })
+    window.addEventListener('storage', function (event) {
+      if (event.storageArea !== localStorage || (event.key !== LAUNCHER_HIDDEN_KEY && event.key !== null)) return
+      const hidden = loadPreference(LAUNCHER_HIDDEN_KEY, false) === true
+      if (hidden === self.launcherHidden) return
+      self.launcherHidden = hidden
+      self._refreshHostLayout()
+    })
+    menu.addEventListener('keydown', function (event) {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      self._closeLauncherMenu()
+      button.focus({ preventScroll: true })
+    })
+    window.addEventListener('pointerdown', function (event) {
+      if (!menu.contains(event.target) && !button.contains(event.target)) self._closeLauncherMenu()
+    }, true)
+    menu.addEventListener('focusout', function (event) {
+      if (!menu.contains(event.relatedTarget)) self._closeLauncherMenu()
+    })
 
-    setBtn('Preparing…', true)
-    let orgId = null
-    try { orgId = NX.adapter.getOrgId ? await NX.adapter.getOrgId() : null } catch (e) {}
-
-    const payload = {
-      v: 1,
-      source: hostSource(),
-      sourceConversationId: this.state.convId || null,
-      sourceOrgId: orgId,
-      name: this.state.convName || 'Imported conversation',
-      currentLeaf: this.state.currentLeaf || null,
-      selectedLeaf: this.state.selectedNodeId || null,
-      exportedAt: Date.now(),
-      nodes: nodes,
+    let drag = null
+    let suppressClick = false
+    button.addEventListener('pointerdown', function (event) {
+      if (!event.isPrimary || event.button !== 0) return
+      const rect = button.getBoundingClientRect()
+      suppressClick = false
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top }
+      button.setPointerCapture(event.pointerId)
+    })
+    button.addEventListener('pointermove', function (event) {
+      if (!drag || drag.id !== event.pointerId) return
+      const dx = event.clientX - drag.x
+      const dy = event.clientY - drag.y
+      if (!suppressClick && Math.hypot(dx, dy) < 5) return
+      suppressClick = true
+      self._moveLauncher(drag.left + dx, drag.top + dy)
+    })
+    function finishDrag(event) {
+      if (!drag || drag.id !== event.pointerId) return
+      drag = null
+      if (suppressClick) savePreference('nx-launcher-position', self.launcherPosition)
     }
-
-    let stored = false
-    try {
-      await new Promise(function (resolve, reject) {
-        chrome.storage.local.set({ nx_import: payload }, function () {
-          const err = chrome.runtime && chrome.runtime.lastError
-          if (err) reject(err); else resolve()
-        })
-      })
-      stored = true
-    } catch (e) {
-      // Extension storage unavailable — fall back to the old clipboard handoff
-      // so the button still does something useful.
-      try { navigator.clipboard.writeText(this._activeBranchMarkdown()) } catch (e2) {}
-    }
-
-    window.open(NODEA_APP_URL + (stored ? '?import=' + hostSource() : ''), '_blank', 'noopener')
-    setBtn(stored ? 'Sent to Nodea&nbsp;✓' : 'Opened Nodea', false)
-    setTimeout(function () { setBtn('Open in Nodea&nbsp;→', false) }, 2600)
-  }
-
-  // Markdown of the active branch — the pre-import fallback when extension
-  // storage isn't available.
-  Panel.prototype._activeBranchMarkdown = function () {
-    const pairs = NX.buildPairs(this.state.nodes || [])
-    const active = NX.getActivePairIds(pairs, this.state.selectedNodeId)
-    const chain = (active.size ? pairs.filter((p) => active.has(p.id)) : pairs).sort(
-      (a, b) => +new Date(a.userNode.created_at) - +new Date(b.userNode.created_at)
-    )
-    const host = hostLabel()
-    let md = `# ${this.state.convName}\n\n_Exported from ${host} via Nodea Tree_\n\n`
-    for (const p of chain) {
-      md += `**You:** ${(p.userNode.content || '').trim()}\n\n`
-      if (p.aiNode) md += `**${host}:** ${(p.aiNode.content || '').trim()}\n\n`
-      md += '---\n\n'
-    }
-    return md
+    button.addEventListener('pointerup', finishDrag)
+    button.addEventListener('pointercancel', finishDrag)
+    button.addEventListener('lostpointercapture', finishDrag)
+    button.addEventListener('click', function (event) {
+      if (suppressClick && event.detail !== 0) {
+        suppressClick = false
+        return
+      }
+      self.setCollapsed(false)
+      self.collapseButton.focus({ preventScroll: true })
+    })
+    button.addEventListener('keydown', function (event) {
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        openMenu(event)
+        return
+      }
+      const offset = { ArrowLeft: [-20, 0], ArrowRight: [20, 0], ArrowUp: [0, -20], ArrowDown: [0, 20] }[event.key]
+      if (!offset) return
+      const rect = button.getBoundingClientRect()
+      self._moveLauncher(rect.left + offset[0], rect.top + offset[1])
+      savePreference('nx-launcher-position', self.launcherPosition)
+      event.preventDefault()
+    })
   }
 
   // ── Public: feed new tree data in ─────────────────────────────────────────
   Panel.prototype.update = function (data) {
-    const convChanged = data.convId && data.convId !== this.state.convId
-    this.state.nodes = data.nodes || this.state.nodes
-    this.state.convId = data.convId || this.state.convId
-    this.state.convName = data.convName || this.state.convName
-    if (data.currentLeaf) this.state.currentLeaf = data.currentLeaf
-    if (data.currentLeaf && (convChanged || !this.state.selectedNodeId)) {
+    const convChanged = data.convId !== this.state.convId
+    const followedLeaf = this.state.selectedNodeId === this.state.currentLeaf
+    this.state.nodes = data.nodes
+    this.state.pairs = NX.buildPairs(data.nodes)
+    this.state.visibleOnly = data.visibleOnly === true
+    if (this.state.visibleOnly && this._armed) this._disarmBranch()
+    this.state.convId = data.convId
+    this.state.convName = data.convName
+    this.state.currentLeaf = data.currentLeaf
+    if (convChanged) {
+      this._disarmBranch()
+      this._closeColorMenu()
+      this.state.colors = {}
+      this._loadColors()
+      this.tree?.resetView()
+    }
+    if (convChanged || followedLeaf || !data.nodes.some((node) => node.id === this.state.selectedNodeId)) {
       this.state.selectedNodeId = data.currentLeaf
     }
-    if (convChanged) {
-      // A pair armed in the PREVIOUS conversation would hijack sends here and
-      // fork against a tree that no longer exists — every send would fail.
-      this._disarmBranch()
-      if (!data.currentLeaf) this.state.selectedNodeId = null
-      this.state.currentLeaf = data.currentLeaf || null
-      this._loadColors()
-      this.tree && (this.tree._initialFitDone = false)
-    }
-    this._countBadge.textContent = String(NX.buildPairs(this.state.nodes).length)
-    this._renderBody()
+    this._countBadge.textContent = String(this.state.pairs.length)
+    if (this._dockOpen) this._renderBody()
   }
 
   Panel.prototype._loadColors = function () {
     const self = this
-    if (!this.state.convId) return
+    const convId = this.state.convId
+    if (!convId) return
+    const key = 'nx_colors_' + convId
     try {
-      chrome.storage.local.get('nx_colors_' + this.state.convId, function (res) {
-        self.state.colors = res['nx_colors_' + self.state.convId] || {}
-        self.tree && self.tree.render()
+      chrome.storage.local.get(key, function (res) {
+        if (chrome.runtime.lastError || self.state.convId !== convId) return
+        self.state.colors = { ...res[key], ...self.state.colors }
+        if (self._dockOpen) self._renderBody()
       })
     } catch (e) { this.state.colors = {} }
   }

@@ -14,6 +14,7 @@ import vm from 'node:vm'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const EXT = path.resolve(__dirname, '..')
@@ -129,7 +130,7 @@ function testChatGPT() {
     if (url.includes('/backend-api/conversation/')) {
       capturedAuth = opts && opts.headers && opts.headers.Authorization
       capturedConvUrl = url
-      return { ok: true, status: 200, json: async () => CHATGPT_FIXTURE }
+      return { ok: true, status: 200, json: async () => ({ ...CHATGPT_FIXTURE, conversation_id: '12345678-1234-4123-8123-123456789012' }) }
     }
     return { ok: false, status: 404, json: async () => ({}) }
   }
@@ -144,9 +145,6 @@ function testChatGPT() {
   eq('display name', adapter.displayName, 'ChatGPT')
   eq('conversationIdFromUrl', adapter.conversationIdFromUrl(), '12345678-1234-4123-8123-123456789012')
   check('revealNode exposed for ChatGPT branch navigation', typeof adapter.revealNode === 'function')
-  eq('pushContentCSS exposed', typeof adapter.pushContentCSS, 'function')
-  check('pushContentCSS narrows ChatGPT stage', /\.stage-layout\{width:100%/.test(adapter.pushContentCSS(340)))
-  check('pushContentCSS contains fixed controls in safe body width', /calc\(100vw - 340px\)/.test(adapter.pushContentCSS(340)))
 
   // ── normalize ──
   const tree = adapter._normalize(CHATGPT_FIXTURE)
@@ -215,11 +213,33 @@ function testChatGPT() {
   eq('real answer re-links across tool turns to the user', t2ById.ans.parent_id, 'q')
   eq('one clean user→answer pair', NX.buildPairs(t2.nodes).length, 1)
 
+  const attachment = structuredClone(TOOL_FIXTURE)
+  attachment.mapping.q.message.content.parts = [' ']
+  attachment.mapping.q.message.metadata = { attachments: [{ id: 'file-1' }] }
+  attachment.mapping.followup = {
+    parent: 'ans', message: { author: { role: 'assistant' }, content: { parts: ['Another reply'] }, create_time: 6 }
+  }
+  const attachmentPairs = NX.buildPairs(adapter._normalize(attachment).nodes)
+  eq('a file-only prompt survives normalization', attachmentPairs[0].userNode.content, 'Attachment')
+  eq('a consecutive assistant reply is kept', attachmentPairs[1].aiNode.id, 'followup')
+  eq('a consecutive assistant reply connects to the previous reply', attachmentPairs[1].parentPairId, 'ans')
+
   // ── fetchTree plumbing: token → authorized conversation GET ──
-  return adapter.fetchTree().then((t) => {
+  return adapter.fetchTree().then(async (t) => {
     eq('fetchTree node count', t.nodes.length, 6)
     eq('used bearer token from session', capturedAuth, 'Bearer tok-xyz')
     check('hit backend conversation endpoint with url id', capturedConvUrl.includes('/backend-api/conversation/12345678-1234-4123-8123-123456789012'), capturedConvUrl)
+    eq('backend data for a different conversation is rejected', await adapter.fetchTreeById('different-chat'), null)
+    let requests = 0
+    const limited = makeContext({ pathname: '/c/12345678-1234-4123-8123-123456789012', fetchFn: async (url) => {
+      requests++
+      if (url === '/api/auth/session') return { ok: true, status: 200, json: async () => ({ accessToken: 'fixture' }) }
+      return { ok: false, status: 429, headers: { get: () => '120' } }
+    } })
+    load(limited, 'src/adapters/chatgpt.js')
+    await limited.NX.adapter.fetchTree().catch(() => null)
+    eq('rate limit leaves the DOM fallback available', await limited.NX.adapter.fetchTree(), null)
+    eq('rate limit stops immediate retries', requests, 2)
   })
 }
 
@@ -314,20 +334,6 @@ async function testGemini() {
   const srTree = adapter._parse(fakeDoc([fakeContainerWithSrLabel('What is 2+2?', '4')]), 'c_sr')
   const srUser = srTree.nodes.find((n) => n.role === 'user')
   eq('sr-only "You said" label stripped from prompt', srUser.content, 'What is 2+2?')
-  eq('pushContentCSS exposed (Gemini reflow override)', typeof adapter.pushContentCSS, 'function')
-  check('pushContentCSS(0) is empty (panel hidden reclaims viewport)', adapter.pushContentCSS(0) === '')
-  check('pushContentCSS(340) narrows the shell', /calc\(100vw - 340px\)/.test(adapter.pushContentCSS(340)))
-
-  // Persistence regression: Gemini only renders one selected path at a time.
-  // Merging a newly observed alternate draft must preserve the earlier draft
-  // and make both assistant nodes siblings after a simulated page reload.
-  const firstPath = adapter._parse(fakeDoc([fakeContainer('Pick one', 'Draft A')]), 'c_branch')
-  const secondPath = adapter._parse(fakeDoc([fakeContainer('Pick one', 'Draft B')]), 'c_branch')
-  const merged = adapter._mergeTrees(firstPath, secondPath)
-  eq('cached + live paths merge without losing nodes', merged.nodes.length, 3)
-  const mergedPairs = NX.buildPairs(merged.nodes)
-  eq('alternate Gemini drafts survive as sibling branches', mergedPairs.length, 2)
-  eq('both draft branches share the same user parent', mergedPairs[0].userNode.id, mergedPairs[1].userNode.id)
 
   const storageData = {}
   const storageLocal = {
@@ -335,23 +341,39 @@ async function testGemini() {
     async set(item) { Object.assign(storageData, item) },
     async remove(key) { delete storageData[key] },
   }
+  let remembered = null
+  let reads = 0
+  const sendMessage = async (msg) => {
+    if (msg.type === 'NX_GEMINI_CLEAR') {
+      remembered = null
+      return { ok: true }
+    }
+    reads++
+    const nodes = new Map((remembered?.nodes || []).map((node) => [node.id, node]))
+    for (const node of msg.tree.nodes) nodes.set(node.id, node)
+    const tree = { ...msg.tree, nodes: [...nodes.values()] }
+    if (msg.remember) remembered = tree
+    return { ok: true, tree }
+  }
   const firstLoad = makeContext({ pathname: '/app/c_reload', documentObj: fakeDoc([fakeContainer('Pick one', 'Draft A')]) })
   firstLoad.chrome.storage.local = storageLocal
+  firstLoad.chrome.runtime.sendMessage = sendMessage
   load(firstLoad, 'src/util.js')
   load(firstLoad, 'src/adapters/gemini.js')
   await firstLoad.NX.adapter.fetchTree()
   const reload = makeContext({ pathname: '/app/c_reload', documentObj: fakeDoc([fakeContainer('Pick one', 'Draft B')]) })
   reload.chrome.storage.local = storageLocal
+  reload.chrome.runtime.sendMessage = sendMessage
   load(reload, 'src/util.js')
   load(reload, 'src/adapters/gemini.js')
   const afterReload = await reload.NX.adapter.fetchTree()
   eq('chrome.storage cache restores branches after reload', afterReload.nodes.length, 3)
   eq('restored branches remain two renderer pairs', reload.NX.buildPairs(afterReload.nodes).length, 2)
-  check('diagnostics contain counts but no conversation text',
-    storageData['nx-gemini-diagnostics'].mergedNodeCount === 3 &&
-    !JSON.stringify(storageData['nx-gemini-diagnostics']).includes('Draft B'))
   check('clear cached paths succeeds', await reload.NX.adapter.clearCachedTree('c_reload'))
-  check('clear cached paths removes only the conversation cache', !storageData['nx-gemini-tree:c_reload'])
+  eq('clear cached paths removes the saved union', remembered, null)
+  reload.document = fakeDoc([])
+  eq('Gemini does not request saved paths while the chat is empty', (await reload.NX.adapter.fetchTree()).nodes.length, 0)
+  eq('only visible Gemini chats access the encrypted cache', reads, 2)
 }
 
 // ───────────────────────────── Claude write driver ─────────────────────────
@@ -404,9 +426,9 @@ function testManifest() {
   check('name mentions all three hosts', /Claude/.test(manifest.name) && /ChatGPT/.test(manifest.name) && /Gemini/.test(manifest.name), manifest.name)
   check('version bumped past 0.2.x', manifest.version >= '0.3.0', manifest.version)
   check('summary does not imply Gemini has a hidden branch tree', !/hidden branch tree.*Gemini/i.test(manifest.description), manifest.description)
-  for (const host of ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://gemini.google.com/*']) {
-    check('host_permission ' + host, manifest.host_permissions.includes(host))
-  }
+  const chatHosts = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://gemini.google.com/*'].sort()
+  check('host permissions are limited to the supported chat sites', isDeepStrictEqual([...manifest.host_permissions].sort(), chatHosts))
+  check('content scripts are limited to the supported chat sites', isDeepStrictEqual(manifest.content_scripts.flatMap((cs) => cs.matches).sort(), chatHosts))
   // Every referenced content-script file must exist on disk.
   let missing = []
   for (const cs of manifest.content_scripts) {
@@ -419,12 +441,61 @@ function testManifest() {
   eq('three adapter-bearing content_script blocks', blocks.length, 3)
 }
 
+function testUpgradeCleanup() {
+  console.log('\nExtension upgrade')
+  const stored = {
+    nx_session: { user: 'test-account' },
+    nx_import: { nodes: ['test-input'] },
+    'nx-gemini-diagnostics': { count: 1 },
+    nx_colors_chat: { node: 'blue' },
+    'nx-gemini-tree:chat': { nodes: ['saved-path'] },
+  }
+  let onInstalled
+  const ctx = makeContext()
+  ctx.chrome.action = { onClicked: { addListener() {} } }
+  ctx.chrome.runtime.onInstalled = { addListener(listener) { onInstalled ||= listener } }
+  ctx.importScripts = () => {}
+  ctx.chrome.runtime.onStartup = { addListener() {} }
+  ctx.chrome.storage.local.remove = async function (keys) {
+    for (const key of keys) delete stored[key]
+  }
+  load(ctx, 'src/background.js')
+  onInstalled({ reason: 'update', previousVersion: '0.3.3' })
+  check('clears the obsolete site session and import while keeping local preferences and Gemini paths', isDeepStrictEqual(stored, {
+    nx_colors_chat: { node: 'blue' },
+    'nx-gemini-tree:chat': { nodes: ['saved-path'] },
+  }))
+}
+
+function testDeepLayout() {
+  console.log('\nLarge and malformed trees')
+  const ctx = makeContext()
+  load(ctx, 'src/util.js')
+  const NX = ctx.NX
+  const pairs = Array.from({ length: 20000 }, (_, index) => ({
+    id: String(index),
+    parentPairId: index ? String(index - 1) : null,
+    userNode: { id: 'u' + index },
+  }))
+  eq('20,000-level tree lays out and remains traversable', NX.computePairLayout(pairs).size, pairs.length)
+  eq('deep active paths remain complete', NX.getActivePairIds(pairs, '19999').size, pairs.length)
+  const cyclic = [
+    { id: 'a', parentPairId: 'b', userNode: { id: 'ua' } },
+    { id: 'b', parentPairId: 'a', userNode: { id: 'ub' } },
+    { id: 'orphan', parentPairId: 'missing', userNode: { id: 'u3' } },
+  ]
+  eq('a malformed active path stops at a cycle', NX.getActivePairIds(cyclic, 'a').size, 2)
+  check('posts with missing parents still receive a layout', NX.computePairLayout(cyclic).has('orphan'))
+}
+
 const run = async () => {
   console.log('Nodea Tree — adapter test harness')
   await testChatGPT()
   await testGemini()
   testClaudeWrite()
   testManifest()
+  testDeepLayout()
+  testUpgradeCleanup()
   console.log('\n' + (fail === 0 ? 'ALL PASS' : 'FAILURES') + `: ${pass} passed, ${fail} failed`)
   process.exit(fail === 0 ? 0 : 1)
 }

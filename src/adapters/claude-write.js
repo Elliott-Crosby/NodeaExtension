@@ -95,7 +95,9 @@
     const byId = new Map(pairs.map((p) => [p.id, p]))
     const path = []
     let cur = target
-    while (cur) {
+    const visited = new Set()
+    while (cur && !visited.has(cur.id)) {
+      visited.add(cur.id)
       path.push(cur)
       cur = cur.parentPairId ? byId.get(cur.parentPairId) : null
     }
@@ -301,10 +303,13 @@
   //   • target has children in the tree → edit target's DISPLAYED child user
   //     message (verified by content against the tree) → native sibling fork.
   //   • target is a leaf pair → continue via the composer (Enter to send).
-  async function forkFromNode(pairs, target, text) {
+  async function forkFromNode(pairs, target, text, stillHere = () => true) {
+    const canceled = { ok: false, reason: 'conversation changed while branching' }
+    if (!stillHere()) return canceled
     const nav = await navigateToNode(pairs, target)
     if (!nav.ok) return nav
     await sleep(250)
+    if (!stillHere()) return canceled
 
     const kids = pairs.filter((p) => p.parentPairId === target.id)
 
@@ -330,15 +335,24 @@
       }
       const childEdit = editButtonFor(childEl)
       if (!childEdit) return { ok: false, reason: 'edit control not found on the child message' }
+      const before = new Set(document.querySelectorAll('textarea'))
       childEdit.click()
       await sleep(280)
-      const ta = [...document.querySelectorAll('textarea')].find((t) => t.offsetParent !== null)
-      if (!ta) return { ok: false, reason: 'edit field did not open' }
+      if (!stillHere()) return canceled
+      const fields = [...document.querySelectorAll('textarea')].filter(t => !before.has(t) && t.offsetParent !== null)
+      if (fields.length !== 1) return { ok: false, reason: 'a single edit field did not open' }
+      const [ta] = fields
       setTextareaValue(ta, text)
       await sleep(120)
-      const save = [...document.querySelectorAll('button')].find(
-        (b) => norm(b.textContent) === 'Save' || /^save\b/i.test(b.getAttribute('aria-label') || '')
-      )
+      if (!stillHere()) return canceled
+      let save
+      for (let section = ta.parentElement; section && section !== document.body; section = section.parentElement) {
+        if (section.contains(composerEl())) break
+        save = [...section.querySelectorAll('button')].find(
+          (b) => b.offsetParent !== null && (norm(b.textContent) === 'Save' || /^save\b/i.test(b.getAttribute('aria-label') || ''))
+        )
+        if (save) break
+      }
       if (!save) return { ok: false, reason: 'Save button not found' }
       save.click()
       return { ok: true, mode: 'branch' }
@@ -350,6 +364,7 @@
     ci.focus()
     document.execCommand('insertText', false, text)
     await sleep(150)
+    if (!stillHere()) return canceled
     if (norm(ci.textContent).indexOf(norm(text).slice(0, 40)) === -1) {
       return { ok: false, reason: 'composer did not accept text' }
     }
@@ -358,6 +373,7 @@
     // take, fall back to hunting for any send-labeled button.
     for (let waited = 0; waited < 3000; waited += 150) {
       await sleep(150)
+      if (!stillHere()) return canceled
       if (!norm(ci.textContent)) return { ok: true, mode: 'continue' }
     }
     const send = [...document.querySelectorAll('button[aria-label]')].find((b) =>
@@ -372,7 +388,7 @@
   }
 
   NX.write = {
-    navigateToNode, navigateAndReveal, forkFromNode,
+    navigateToNode, navigateAndReveal, forkFromNode, composerEl,
     ancestors, siblingIndex, pagerFor, textMatches, alignPath,
   }
 })()

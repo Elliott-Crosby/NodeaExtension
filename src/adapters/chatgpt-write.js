@@ -153,8 +153,9 @@
   }
 
   // The visible edit <textarea> (edit mode swaps the bubble for one).
-  function visibleEditTextarea() {
-    return [...document.querySelectorAll('textarea')].find((t) => t.offsetParent !== null) || null
+  function visibleEditTextarea(before) {
+    const fields = [...document.querySelectorAll('textarea')].filter(t => !before.has(t) && t.offsetParent !== null)
+    return fields.length === 1 ? fields[0] : null
   }
 
   // The "Send" button belonging to the open edit box (nearest to the textarea,
@@ -162,6 +163,7 @@
   function editSendButton(ta) {
     let n = ta
     for (let up = 0; n && up < 6; up++) {
+      if (n.contains(composerEl()) || n === document.body) break
       const btn =
         n.querySelector &&
         [...n.querySelectorAll('button')].find(
@@ -170,10 +172,7 @@
       if (btn) return btn
       n = n.parentElement
     }
-    // Fallback: any visible button labelled exactly "Send".
-    return [...document.querySelectorAll('button')].find(
-      (b) => b.offsetParent !== null && norm(b.textContent) === 'Send'
-    ) || null
+    return null
   }
 
   function dispatchEnter(el) {
@@ -247,9 +246,10 @@
 
   // Navigate to a node and scroll/highlight it (the "go to that spot" action).
   async function navigateAndReveal(pairs, target) {
-    const res = await navigateToNode(pairs, target)
+    const visible = msgEl(target.id)
+    const res = visible ? { ok: true, el: visible } : await navigateToNode(pairs, target)
     if (!res.ok) return res
-    await sleep(150)
+    if (!visible) await sleep(150)
     let el = res.el
     const targetLeafId = (target.aiNode || target.userNode).id
     if (!el || !el.isConnected) el = msgEl(targetLeafId)
@@ -264,10 +264,13 @@
   //   • target has children → edit target's DISPLAYED child user message
   //     (matched by id) → native sibling fork.
   //   • target is a leaf     → continue via the composer (Enter to send).
-  async function forkFromNode(pairs, target, text) {
+  async function forkFromNode(pairs, target, text, stillHere = () => true) {
+    const canceled = { ok: false, reason: 'conversation changed while branching' }
+    if (!stillHere()) return canceled
     const nav = await navigateToNode(pairs, target)
     if (!nav.ok) return nav
     await sleep(250)
+    if (!stillHere()) return canceled
 
     const kids = pairs.filter((p) => p.parentPairId === target.id)
 
@@ -284,12 +287,15 @@
       }
       const editBtn = editButtonFor(childEl)
       if (!editBtn) return { ok: false, reason: 'edit control not found on the child message' }
+      const before = new Set(document.querySelectorAll('textarea'))
       editBtn.click()
       await sleep(320)
-      const ta = visibleEditTextarea()
+      if (!stillHere()) return canceled
+      const ta = visibleEditTextarea(before)
       if (!ta) return { ok: false, reason: 'edit box did not open' }
       setTextareaValue(ta, text)
       await sleep(120)
+      if (!stillHere()) return canceled
       const send = editSendButton(ta)
       if (!send) return { ok: false, reason: 'Send button not found in the edit box' }
       send.click()
@@ -302,6 +308,7 @@
     ci.focus()
     document.execCommand('insertText', false, text)
     await sleep(150)
+    if (!stillHere()) return canceled
     if (norm(ci.textContent).indexOf(norm(text).slice(0, 40)) === -1) {
       return { ok: false, reason: 'composer did not accept text' }
     }
@@ -309,6 +316,7 @@
     // Verify the send took (composer empties). Fall back to a send button.
     for (let waited = 0; waited < 3500; waited += 150) {
       await sleep(150)
+      if (!stillHere()) return canceled
       if (!norm(ci.textContent)) return { ok: true, mode: 'continue' }
     }
     const sb =
@@ -325,7 +333,9 @@
   }
 
   NX.write = {
-    navigateToNode, navigateAndReveal, forkFromNode,
+    navigateToNode, navigateAndReveal, forkFromNode, composerEl,
+    supportsBranching: () => !document.querySelector('[data-turn-key]') ||
+      !!document.querySelector('[data-message-author-role][data-message-id]'),
     // exposed for the offline test harness / debugging
     ancestors, versionSiblings, pagerFor,
   }
