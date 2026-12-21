@@ -48,7 +48,12 @@ that supports unpacked extensions, or install Playwright's Chromium.
 
 Privacy policy URL: https://github.com/Elliott-Crosby/NodeaExtension/blob/main/PRIVACY.md
 
-Homepage and support URL: https://github.com/Elliott-Crosby/NodeaExtension/blob/main/SUPPORT.md
+Official URL and homepage: https://elliott-crosby.github.io/NodeaExtension/
+
+Support URL: https://github.com/Elliott-Crosby/NodeaExtension/blob/main/SUPPORT.md
+
+The official website is published from `docs/` using GitHub Pages and verified
+in Google Search Console. Keep the verification meta tag in `docs/index.html`.
 
 Remove the retiring domain association and promotional content that depicts the
 retired Nodea login, import flow, or web app.
